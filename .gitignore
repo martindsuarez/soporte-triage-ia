@@ -1,0 +1,19 @@
+# Credenciales y secretos
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+n8n_credentials/
+
+# Datos de n8n self-hosted (si corrés Docker con volumen local en vez de volumen nombrado)
+n8n_data/
+.n8n/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/

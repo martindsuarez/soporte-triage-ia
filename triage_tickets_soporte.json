@@ -1,0 +1,852 @@
+{
+  "name": "Triage de Tickets de Soporte con IA (Claude) + HITL",
+  "nodes": [
+    {
+      "id": "n1-webhook-trigger",
+      "name": "Trigger - Nuevo Ticket",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nuevo-ticket-soporte",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "n2-set-normalize",
+      "name": "Normalizar Datos de Entrada",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "ticket_id",
+              "type": "string",
+              "value": "={{ $json.body.ticket_id || $execution.id }}"
+            },
+            {
+              "id": "a2",
+              "name": "cliente_email",
+              "type": "string",
+              "value": "={{ $json.body.email }}"
+            },
+            {
+              "id": "a3",
+              "name": "asunto",
+              "type": "string",
+              "value": "={{ $json.body.asunto }}"
+            },
+            {
+              "id": "a4",
+              "name": "descripcion",
+              "type": "string",
+              "value": "={{ $json.body.descripcion }}"
+            },
+            {
+              "id": "a5",
+              "name": "fecha_recepcion",
+              "type": "string",
+              "value": "={{ $now.toISO() }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n3-if-validate",
+      "name": "Validar Campos Obligatorios",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.asunto }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.descripcion }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "c3",
+              "leftValue": "={{ $json.cliente_email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n3b-airtable-log-incomplete",
+      "name": "Log Error - Datos Incompletos",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        900,
+        460
+      ],
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Log_Errores",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket_ID": "={{ $json.ticket_id }}",
+            "Fecha": "={{ $now.toISO() }}",
+            "Tipo_Error": "Datos Incompletos",
+            "Detalle": "=Faltan campos obligatorios (asunto, descripcion o email). Payload recibido: {{ JSON.stringify($json) }}",
+            "Resuelto": false
+          }
+        }
+      }
+    },
+    {
+      "id": "n3c-noop-end-incomplete",
+      "name": "Fin - Datos Incompletos",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n4-airtable-create",
+      "name": "Crear Registro en Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        900,
+        200
+      ],
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Tickets",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket_ID": "={{ $json.ticket_id }}",
+            "Cliente_Email": "={{ $json.cliente_email }}",
+            "Asunto": "={{ $json.asunto }}",
+            "Descripcion": "={{ $json.descripcion }}",
+            "Estado": "Pendiente",
+            "Fecha_Creacion": "={{ $json.fecha_recepcion }}"
+          }
+        }
+      }
+    },
+    {
+      "id": "n5-http-claude",
+      "name": "Claude - Clasificar Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"claude-haiku-4-5-20251001\",\n  max_tokens: 400,\n  messages: [\n    {\n      role: \"user\",\n      content: `Sos un clasificador de tickets de soporte tecnico. Analiza el siguiente ticket y respondé UNICAMENTE con un JSON valido, sin texto adicional, con este formato exacto:\\n{\\n  \\\"categoria\\\": \\\"Facturacion\\\" | \\\"Tecnico\\\" | \\\"Cuenta\\\" | \\\"Otro\\\",\\n  \\\"prioridad\\\": \\\"Alta\\\" | \\\"Media\\\" | \\\"Baja\\\",\\n  \\\"respuesta_sugerida\\\": \\\"texto breve y profesional de respuesta al cliente\\\"\\n}\\n\\nAsunto: ${$json.asunto}\\nDescripcion: ${$json.descripcion}`\n    }\n  ]\n}) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "anthropic-api-credential",
+          "name": "Anthropic API Key"
+        }
+      }
+    },
+    {
+      "id": "n5b-airtable-log-ai-error",
+      "name": "Log Error - Fallo API Claude",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1340,
+        340
+      ],
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Tickets",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket_ID": "={{ $('Normalizar Datos de Entrada').item.json.ticket_id }}",
+            "Estado": "Error"
+          },
+          "matchingColumns": [
+            "Ticket_ID"
+          ]
+        }
+      }
+    },
+    {
+      "id": "n5c-slack-alert-error",
+      "name": "Alertar Error API IA",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        340
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "value": "={{ $vars.SLACK_CHANNEL_ALERTAS }}",
+          "mode": "id"
+        },
+        "text": "=⚠️ Fallo al llamar a la API de Claude para el ticket {{ $('Normalizar Datos de Entrada').item.json.ticket_id }}. Detalle: {{ $json.error?.message || 'ver logs de n8n' }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credential",
+          "name": "Slack - Bot Soporte"
+        }
+      }
+    },
+    {
+      "id": "n5d-noop-end-error",
+      "name": "Fin - Error IA",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        340
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n6-code-parse",
+      "name": "Parsear Respuesta de Claude",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        120
+      ],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.content[0].text;\nlet parsed;\ntry {\n  parsed = JSON.parse(raw);\n} catch (e) {\n  parsed = { categoria: 'Otro', prioridad: 'Media', respuesta_sugerida: 'No se pudo interpretar la respuesta de la IA. Revisar manualmente.' };\n}\nreturn [{\n  json: {\n    ticket_id: $('Normalizar Datos de Entrada').first().json.ticket_id,\n    cliente_email: $('Normalizar Datos de Entrada').first().json.cliente_email,\n    asunto: $('Normalizar Datos de Entrada').first().json.asunto,\n    categoria: parsed.categoria,\n    prioridad: parsed.prioridad,\n    respuesta_sugerida: parsed.respuesta_sugerida\n  }\n}];"
+      }
+    },
+    {
+      "id": "n7-airtable-update-ia",
+      "name": "Actualizar Registro - Procesado por IA",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1560,
+        120
+      ],
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Tickets",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket_ID": "={{ $json.ticket_id }}",
+            "Categoria": "={{ $json.categoria }}",
+            "Prioridad": "={{ $json.prioridad }}",
+            "Respuesta_Sugerida_IA": "={{ $json.respuesta_sugerida }}",
+            "Estado": "Procesado por IA"
+          },
+          "matchingColumns": [
+            "Ticket_ID"
+          ]
+        }
+      }
+    },
+    {
+      "id": "n8-slack-approval",
+      "name": "Solicitar Aprobacion Humana (HITL)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1780,
+        120
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "value": "={{ $vars.SLACK_CHANNEL_APROBACIONES }}",
+          "mode": "id"
+        },
+        "message": "=Ticket {{ $json.ticket_id }} de {{ $json.cliente_email }}\nCategoria: {{ $json.categoria }} | Prioridad: {{ $json.prioridad }}\nAsunto: {{ $json.asunto }}\n\nRespuesta sugerida por IA:\n{{ $json.respuesta_sugerida }}\n\n¿Aprobás el envío de esta respuesta al cliente?",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "limitType": "afterTimeInterval",
+            "resumeAmount": 24,
+            "resumeUnit": "hours"
+          }
+        }
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credential",
+          "name": "Slack - Bot Soporte"
+        }
+      }
+    },
+    {
+      "id": "n9-if-approved",
+      "name": "Aprobado por Humano",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2000,
+        120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n10-gmail-send",
+      "name": "Enviar Respuesta al Cliente",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2220,
+        20
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Actualizar Registro - Procesado por IA').item.json.cliente_email }}",
+        "subject": "=Re: {{ $('Actualizar Registro - Procesado por IA').item.json.asunto }}",
+        "message": "={{ $('Actualizar Registro - Procesado por IA').item.json.respuesta_sugerida }}",
+        "options": {
+          "threadId": "={{ $('Trigger - Nuevo Ticket').item.json.body.thread_id || '' }}"
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-credential",
+          "name": "Gmail - Soporte"
+        }
+      }
+    },
+    {
+      "id": "n11-airtable-update-sent",
+      "name": "Marcar como Enviado",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2440,
+        20
+      ],
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Tickets",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket_ID": "={{ $('Actualizar Registro - Procesado por IA').item.json.ticket_id }}",
+            "Estado": "Enviado",
+            "Fecha_Aprobacion": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [
+            "Ticket_ID"
+          ]
+        }
+      }
+    },
+    {
+      "id": "n11b-noop-end-ok",
+      "name": "Fin - Exitoso",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        20
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n12-airtable-update-rejected",
+      "name": "Marcar como Rechazado",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        2220,
+        220
+      ],
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Tickets",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Ticket_ID": "={{ $('Actualizar Registro - Procesado por IA').item.json.ticket_id }}",
+            "Estado": "Rechazado"
+          },
+          "matchingColumns": [
+            "Ticket_ID"
+          ]
+        }
+      }
+    },
+    {
+      "id": "n13-slack-reject-notify",
+      "name": "Notificar Rechazo al Agente",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2440,
+        220
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "value": "={{ $vars.SLACK_CHANNEL_APROBACIONES }}",
+          "mode": "id"
+        },
+        "text": "=El ticket {{ $('Actualizar Registro - Procesado por IA').item.json.ticket_id }} fue rechazado. Requiere revisión manual de un agente."
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credential",
+          "name": "Slack - Bot Soporte"
+        }
+      }
+    },
+    {
+      "id": "n13b-noop-end-rejected",
+      "name": "Fin - Rechazado",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        220
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n14-error-trigger",
+      "name": "Error Trigger - Fallos Generales del Workflow",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        620
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n15-airtable-log-general",
+      "name": "Log Error - Fallo General",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        460,
+        620
+      ],
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "value": "={{ $vars.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "table": {
+          "value": "Log_Errores",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Fecha": "={{ $now.toISO() }}",
+            "Tipo_Error": "Fallo General del Workflow",
+            "Detalle": "={{ $json.execution?.error?.message || 'Ver ejecución en n8n' }} (Workflow: {{ $json.workflow?.name }})",
+            "Resuelto": false
+          }
+        }
+      }
+    },
+    {
+      "id": "n16-slack-critical-alert",
+      "name": "Alerta Critica al Equipo Tecnico",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        620
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "value": "={{ $vars.SLACK_CHANNEL_ALERTAS }}",
+          "mode": "id"
+        },
+        "text": "=🚨 Fallo critico en el workflow de Triage de Tickets. Revisar ejecución en n8n. Workflow: {{ $json.workflow?.name }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-credential",
+          "name": "Slack - Bot Soporte"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Trigger - Nuevo Ticket": {
+      "main": [
+        [
+          {
+            "node": "Normalizar Datos de Entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar Datos de Entrada": {
+      "main": [
+        [
+          {
+            "node": "Validar Campos Obligatorios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar Campos Obligatorios": {
+      "main": [
+        [
+          {
+            "node": "Crear Registro en Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error - Datos Incompletos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error - Datos Incompletos": {
+      "main": [
+        [
+          {
+            "node": "Fin - Datos Incompletos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crear Registro en Airtable": {
+      "main": [
+        [
+          {
+            "node": "Claude - Clasificar Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Clasificar Ticket": {
+      "main": [
+        [
+          {
+            "node": "Parsear Respuesta de Claude",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error - Fallo API Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error - Fallo API Claude": {
+      "main": [
+        [
+          {
+            "node": "Alertar Error API IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alertar Error API IA": {
+      "main": [
+        [
+          {
+            "node": "Fin - Error IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsear Respuesta de Claude": {
+      "main": [
+        [
+          {
+            "node": "Actualizar Registro - Procesado por IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Actualizar Registro - Procesado por IA": {
+      "main": [
+        [
+          {
+            "node": "Solicitar Aprobacion Humana (HITL)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solicitar Aprobacion Humana (HITL)": {
+      "main": [
+        [
+          {
+            "node": "Aprobado por Humano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aprobado por Humano": {
+      "main": [
+        [
+          {
+            "node": "Enviar Respuesta al Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Marcar como Rechazado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Respuesta al Cliente": {
+      "main": [
+        [
+          {
+            "node": "Marcar como Enviado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marcar como Enviado": {
+      "main": [
+        [
+          {
+            "node": "Fin - Exitoso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marcar como Rechazado": {
+      "main": [
+        [
+          {
+            "node": "Notificar Rechazo al Agente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notificar Rechazo al Agente": {
+      "main": [
+        [
+          {
+            "node": "Fin - Rechazado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger - Fallos Generales del Workflow": {
+      "main": [
+        [
+          {
+            "node": "Log Error - Fallo General",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error - Fallo General": {
+      "main": [
+        [
+          {
+            "node": "Alerta Critica al Equipo Tecnico",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": ""
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
